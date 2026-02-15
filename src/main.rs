@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::io::{self, BufWriter, Read};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process;
 
@@ -10,7 +10,7 @@ mod wav;
 
 struct Config {
     input: Option<PathBuf>,
-    output: PathBuf,
+    output: Option<PathBuf>, // None = stdout
     tone_ms: u32,
     gap_ms: u32,
     sample_rate: u32,
@@ -22,7 +22,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             input: None,
-            output: PathBuf::from("output.wav"),
+            output: Some(PathBuf::from("output.wav")),
             tone_ms: 150,
             gap_ms: 30,
             sample_rate: 44100,
@@ -47,6 +47,7 @@ Arguments:
 
 Options:
   -o, --output <FILE>  Output WAV file [default: output.wav]
+                       Use '-' for stdout
   -d, --duration <MS>  Tone duration per byte in ms [default: 150]
   -g, --gap <MS>       Silent gap between tones in ms [default: 30]
   -r, --rate <HZ>      Audio sample rate [default: 44100]
@@ -73,7 +74,7 @@ fn parse_args() -> Result<Config, String> {
             "-o" | "--output" => {
                 i += 1;
                 let val = args.get(i).ok_or("--output requires a value")?;
-                config.output = PathBuf::from(val);
+                config.output = if val == "-" { None } else { Some(PathBuf::from(val)) };
             }
             "-d" | "--duration" => {
                 i += 1;
@@ -166,21 +167,33 @@ fn main() {
         config.volume,
     );
 
-    let file = fs::File::create(&config.output).unwrap_or_else(|e| {
-        eprintln!("Error creating {}: {e}", config.output.display());
-        process::exit(1);
-    });
-    let mut writer = BufWriter::new(file);
-    wav::write_wav(&mut writer, &samples, config.sample_rate).unwrap_or_else(|e| {
+    let write_result = match &config.output {
+        Some(path) => {
+            let file = fs::File::create(path).unwrap_or_else(|e| {
+                eprintln!("Error creating {}: {e}", path.display());
+                process::exit(1);
+            });
+            let mut writer = BufWriter::new(file);
+            wav::write_wav(&mut writer, &samples, config.sample_rate)
+        }
+        None => {
+            let stdout = io::stdout().lock();
+            let mut writer = BufWriter::new(stdout);
+            let result = wav::write_wav(&mut writer, &samples, config.sample_rate);
+            writer.flush().ok();
+            result
+        }
+    };
+
+    write_result.unwrap_or_else(|e| {
         eprintln!("Error writing WAV: {e}");
         process::exit(1);
     });
 
     let duration_secs = samples.len() as f64 / config.sample_rate as f64;
-    eprintln!(
-        "Wrote {} ({:.1}s, {} samples)",
-        config.output.display(),
-        duration_secs,
-        samples.len()
-    );
+    let dest = match &config.output {
+        Some(path) => path.display().to_string(),
+        None => "stdout".to_string(),
+    };
+    eprintln!("Wrote {dest} ({:.1}s, {} samples)", duration_secs, samples.len());
 }
